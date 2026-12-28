@@ -10,25 +10,33 @@ sources, tags), or a daily note into `daily/YYYY-MM-DD.md`; appends to
 
 Standard library only. Nothing leaves your machine: the server binds to loopback unless
 you pass --host, and browser requests are accepted only from this origin and memexlab.xyz
-(add more with --allow-origin). There is no code path that writes outside the write dir and `daily/`.
+(add more with --allow-origin). On loopback the Host header must be a loopback name too, so a
+web page cannot reach the bridge through DNS rebinding. With any other --host, every API call
+needs a token: the bridge prints a link that carries it, and that same link goes into the
+app's bridge setting. There is no code path that writes outside the write dir and `daily/`.
 
     python3 bridge.py --vault "~/Desktop/Memex/Wiki"            # app at http://127.0.0.1:7357
     python3 bridge.py --vault ~/vault --reindex                  # + `memex reindex` after each send
-    python3 bridge.py --vault ~/vault --host 0.0.0.0             # reachable from your phone on the LAN
+    python3 bridge.py --vault ~/vault --host 0.0.0.0             # from your phone on the LAN; prints a link with a token
+    MEMEX_BRIDGE_TOKEN=... python3 bridge.py --vault ~/vault --host 0.0.0.0   # keep the same token across restarts
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hmac
 import itertools
 import json
+import os
 import pathlib
 import re
+import secrets
 import shlex
 import subprocess
 import sys
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 APP_DIR = pathlib.Path(__file__).resolve().parent
 DEFAULT_WRITE_DIR = "inbox"
@@ -40,6 +48,8 @@ _SAFE_PATH = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.md$")
 _SAFE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,140}\.md$")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DAILY_DIR = "daily"
+LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
+_TOKEN = re.compile(r"^[A-Za-z0-9._~-]{16,}$")    # safe in a URL fragment
 
 
 def slugify(title: str) -> str:
@@ -199,7 +209,10 @@ class Bridge:
             return {"ran": False, "error": str(e)}
 
 
-def make_handler(bridge: Bridge, origins: set[str]):
+def make_handler(bridge: Bridge, origins: set[str], token: str | None = None):
+    # Names this server answers to on loopback; --allow-origin adds a proxy's name (e.g. tailscale serve).
+    hosts = LOOPBACK_NAMES | {urlsplit(o).hostname for o in origins - set(DEFAULT_ORIGINS)}
+
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *a, **kw):
             super().__init__(*a, directory=str(APP_DIR), **kw)
@@ -212,13 +225,38 @@ def make_handler(bridge: Bridge, origins: set[str]):
             host = self.headers.get("Host", "")
             return origin in origins or origin == f"http://{host}"
 
+        def _host_ok(self) -> bool:
+            host = self.headers.get("Host")
+            if token or host is None:                # a token already proves the caller; browsers always send Host
+                return True
+            try:
+                return urlsplit(f"//{host}").hostname in hosts
+            except ValueError:
+                return False
+
+        def _token_ok(self) -> bool:
+            if not token:
+                return True
+            scheme, _, given = self.headers.get("Authorization", "").partition(" ")
+            return scheme.lower() == "bearer" and hmac.compare_digest(given.strip().encode(), token.encode())
+
+        def _refused(self) -> bool:
+            """Answers an API request that must not proceed. True when it was refused."""
+            if not self._origin_ok():
+                self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "origin not allowed"})
+            elif not self._token_ok():
+                self._json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "token missing or wrong: use the link the bridge printed"})
+            else:
+                return False
+            return True
+
         def _cors(self):
             origin = self.headers.get("Origin")
             if origin and self._origin_ok():
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Private-Network", "true")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
         def _json(self, status: int, data: dict):
@@ -240,11 +278,12 @@ def make_handler(bridge: Bridge, origins: set[str]):
         def _fallback_page(self):
             # bridge.py was downloaded on its own: no app files beside it. Point at the hosted app.
             port = self.server.server_address[1]
+            shown = bridge.vault.name if token else bridge.vault      # no local paths to the network
             html = (
                 "<!doctype html><meta charset=utf-8><title>Slate bridge</title>"
                 "<body style='font:16px/1.6 -apple-system,Inter,sans-serif;background:#080c17;color:#e9eef7;max-width:620px;margin:60px auto;padding:0 20px'>"
                 "<h1 style='font-size:1.4rem'>Slate bridge is running</h1>"
-                f"<p>Vault: <code>{bridge.vault}</code> &rarr; <code>{bridge.target_dir()[0]}/</code></p>"
+                f"<p>Vault: <code>{shown}</code> &rarr; <code>{bridge.target_dir()[0]}/</code></p>"
                 "<p>The app files are not next to <code>bridge.py</code>, so open the hosted app and point it here:</p>"
                 "<p><a style='color:#22d3ee' href='https://memexlab.xyz/notes/'>memexlab.xyz/notes</a> &rarr; Settings &rarr; Local bridge &rarr; "
                 f"<code>http://127.0.0.1:{port}</code> &rarr; Test.</p>"
@@ -259,6 +298,14 @@ def make_handler(bridge: Bridge, origins: set[str]):
             self.wfile.write(html)
 
         # --- routes ---
+        def parse_request(self) -> bool:
+            if not super().parse_request():
+                return False
+            if not self._host_ok():
+                self.send_error(HTTPStatus.FORBIDDEN, "host not allowed")
+                return False
+            return True
+
         def do_OPTIONS(self):
             if not self._origin_ok():
                 self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "origin not allowed"})
@@ -275,16 +322,16 @@ def make_handler(bridge: Bridge, origins: set[str]):
             elif route in ("/", "/index.html") and not (APP_DIR / "index.html").is_file():
                 return self._fallback_page()
             if route == "/api/info":
-                if not self._origin_ok():
-                    return self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "origin not allowed"})
+                if self._refused():
+                    return
                 return self._json(HTTPStatus.OK, bridge.info())
             if self.path.startswith("/api/"):
                 return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "no such endpoint"})
             super().do_GET()
 
         def do_POST(self):
-            if not self._origin_ok():
-                return self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "origin not allowed"})
+            if self._refused():
+                return
             route = self.path.split("?")[0]
             if route not in ("/api/capture", "/api/reindex"):
                 return self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "no such endpoint"})
@@ -330,14 +377,23 @@ def main(argv=None):
     bridge = Bridge(pathlib.Path(args.vault).expanduser(), args.reindex)
     origins = set(DEFAULT_ORIGINS) | set(args.allow_origin)
     origins |= {f"http://{h}:{args.port}" for h in ("127.0.0.1", "localhost")}
-    if args.host not in ("127.0.0.1", "localhost"):
-        print(f"! bound to {args.host}: anyone on your network who can reach this port can write to {bridge.vault.name}/{bridge.target_dir()[0]}/", file=sys.stderr)
+    # The token comes from the environment, not a flag, so it stays out of `ps`.
+    token = os.environ.get("MEMEX_BRIDGE_TOKEN") or None
+    if token and not _TOKEN.match(token):
+        ap.error("MEMEX_BRIDGE_TOKEN needs at least 16 characters from A-Z a-z 0-9 . _ ~ -")
+    if args.host not in LOOPBACK_NAMES and not token:
+        token = secrets.token_urlsafe(18)
 
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(bridge, origins))
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(bridge, origins, token))
     wd, _ = bridge.target_dir()
     print(f"Slate for Memex bridge\n  app     http://{'127.0.0.1' if args.host == '0.0.0.0' else args.host}:{args.port}/\n"
           f"  vault   {bridge.vault}\n  writes  {wd}/  (+ .memexlab/log.jsonl)\n"
           f"  reindex {args.reindex or 'off (pass --reindex)'}\n  Ctrl-C to stop", file=sys.stderr)
+    if token:
+        shown = "<this Mac's IP>" if args.host == "0.0.0.0" else args.host
+        print(f"  link    http://{shown}:{args.port}/#token={token}\n"
+              "          Open it on your phone, or paste it as the bridge URL in the app. Anyone with it can write to the vault.",
+              file=sys.stderr)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

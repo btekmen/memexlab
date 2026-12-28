@@ -30,7 +30,7 @@ Public website for MemexLab at [memexlab.xyz](https://memexlab.xyz) — landing 
 ## Guardrails
 
 - **Root = public web.** Before adding any file to the repo root, remember it becomes a URL on memexlab.xyz (`.vercelignore` excludes only `ios/`). Scratch/working docs do not belong in this repo.
-- `notes/bridge.py` writes only into the vault's write dir (`inbox/` by default) and `daily/`, binds loopback by default and checks browser `Origin`. Keep it that way: no new write paths, no reading vault contents back to the browser.
+- `notes/bridge.py` writes only into the vault's write dir (`inbox/` by default) and `daily/`, binds loopback by default, checks browser `Origin` and (on loopback) `Host`, and requires a token on any other bind address. Keep it that way: no new write paths, no reading vault contents back to the browser.
 - `api/submit-case.js` is a public write endpoint. Abuse protection is honeypot + Cloudflare Turnstile (fail-closed) + origin check + PR review gate; there is no separate rate limiting. Don't widen what it accepts or what it can write without revisiting that posture.
 - Never commit `.env` files or credential values; `.gitignore` covers `.env*` with an `.env.example` exception.
 - Keep repo-map/version claims in README consistent with the actual state of `memexlab-engine` and `memexlab-docs` when editing.

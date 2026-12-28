@@ -19,7 +19,7 @@ until sent.
 | Delivery | How |
 | --- | --- |
 | **Vault folder** (default) | Pick the vault root once in Files (`UIDocumentPicker`, security-scoped bookmark). Works with the iCloud Drive copy of the vault (Mac Desktop/Documents sync), an Obsidian vault, or a Working Copy checkout. Writes are `NSFileCoordinator`-coordinated so iCloud syncs them cleanly; `memex reindex` runs on the Mac as usual. |
-| **Local bridge** | `python3 notes/bridge.py --vault ~/vault --host 0.0.0.0 --reindex` on the Mac; the phone POSTs to it over the LAN (`NSAllowsLocalNetworking`). Can trigger `memex reindex`. |
+| **Local bridge** | `python3 notes/bridge.py --vault ~/vault --host 0.0.0.0 --reindex` on the Mac; paste the link it prints (it carries a token) as the bridge URL; the phone POSTs to it over the LAN (`NSAllowsLocalNetworking`). Can trigger `memex reindex`. |
 
 ## Capture anywhere
 

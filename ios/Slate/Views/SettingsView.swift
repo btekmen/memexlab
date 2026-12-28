@@ -48,7 +48,7 @@ struct SettingsView: View {
                         Toggle("Run memex reindex after each send", isOn: $settings.reindex)
                         Button("Test connection") { testBridge() }
                         if let bridgeState { Text(bridgeState).font(.footnote).foregroundStyle(.secondary) }
-                        Text("On the Mac: python3 notes/bridge.py --vault ~/vault --host 0.0.0.0 --reindex — then use the Mac's LAN address here.")
+                        Text("On the Mac: python3 notes/bridge.py --vault ~/vault --host 0.0.0.0 --reindex — then paste the link it prints here (it carries a token).")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

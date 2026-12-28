@@ -3,11 +3,21 @@ import Foundation
 /// Talks to notes/bridge.py on the Mac (same LAN) — the same JSON the web app sends.
 struct BridgeClient {
     let base: URL
+    /// From the `#token=` part of the link bridge.py prints when it listens on the network.
+    let token: String?
 
     init?(_ string: String) {
-        guard let u = URL(string: string.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))),
+        let parts = string.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "#", maxSplits: 1).map(String.init)
+        guard let address = parts.first,
+              let u = URL(string: address.trimmingCharacters(in: CharacterSet(charactersIn: "/"))),
               u.scheme == "http" || u.scheme == "https", u.host != nil else { return nil }
         base = u
+        let prefix = "token="
+        token = parts.count == 2 && parts[1].hasPrefix(prefix) ? String(parts[1].dropFirst(prefix.count)) : nil
+    }
+
+    private func authorize(_ req: inout URLRequest) {
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     }
 
     struct Info: Decodable { let vault: String; let write_dir: String; let reindex: Bool? }
@@ -15,6 +25,7 @@ struct BridgeClient {
     func info() async throws -> Info {
         var req = URLRequest(url: base.appendingPathComponent("api/info"))
         req.timeoutInterval = 4
+        authorize(&req)
         let (data, _) = try await URLSession.shared.data(for: req)
         return try JSONDecoder().decode(Info.self, from: data)
     }
@@ -37,6 +48,7 @@ struct BridgeClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         req.timeoutInterval = 60
+        authorize(&req)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         guard (resp as? HTTPURLResponse)?.statusCode == 200, obj["ok"] as? Bool == true, let path = obj["path"] as? String else {

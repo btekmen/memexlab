@@ -317,15 +317,21 @@ async function sendViaVault(note) {
 }
 
 /* ---------------- delivery: local bridge ---------------- */
-function bridgeUrl() { return (settings.bridge || DEFAULT_BRIDGE).replace(/\/+$/, ''); }
+// The setting may be the link bridge.py prints for LAN use: http://<ip>:7357/#token=...
+function bridgeUrl() { return (settings.bridge || DEFAULT_BRIDGE).split('#')[0].replace(/\/+$/, ''); }
+function bridgeAuth() {
+  const token = new URLSearchParams((settings.bridge || '').split('#')[1] || '').get('token');
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
 async function probeBridge(quiet = true) {
   try {
-    const r = await fetch(bridgeUrl() + '/api/info', { signal: AbortSignal.timeout(1500), cache: 'no-store' });
+    const r = await fetch(bridgeUrl() + '/api/info', { headers: bridgeAuth(), signal: AbortSignal.timeout(1500), cache: 'no-store' });
     const info = await r.json();
+    if (r.status === 401 && !quiet) toast(info.error, true);
     bridge.ok = !!info.vault; bridge.info = info; bridge.checkedAt = Date.now();
   } catch { bridge.ok = false; bridge.info = null; bridge.checkedAt = Date.now(); }
   updateVaultStatus();
-  if (!quiet) toast(bridge.ok ? `Bridge OK → ${bridge.info.vault} (${bridge.info.write_dir}/)` : 'Bridge not reachable at ' + bridgeUrl(), !bridge.ok);
+  if (!quiet && !(bridge.info && bridge.info.error)) toast(bridge.ok ? `Bridge OK → ${bridge.info.vault} (${bridge.info.write_dir}/)` : 'Bridge not reachable at ' + bridgeUrl(), !bridge.ok);
   return bridge.ok;
 }
 async function sendViaBridge(note) {
@@ -338,7 +344,7 @@ async function sendViaBridge(note) {
     path: note.sent && note.sent.via === 'bridge' ? note.sent.path : null,
     reindex: !!settings.reindex,
   };
-  const r = await fetch(bridgeUrl() + '/api/capture', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(60000) });
+  const r = await fetch(bridgeUrl() + '/api/capture', { method: 'POST', headers: { 'Content-Type': 'application/json', ...bridgeAuth() }, body: JSON.stringify(payload), signal: AbortSignal.timeout(60000) });
   const res = await r.json().catch(() => ({}));
   if (!r.ok || !res.ok) throw new Error(res.error || `bridge returned ${r.status}`);
   if (res.reindex && res.reindex.ran === false && settings.reindex) toast('Sent. Reindex skipped: ' + (res.reindex.error || 'not enabled on the bridge'), true);
@@ -524,8 +530,13 @@ function wire() {
 (async function boot() {
   wire();
   // Served by bridge.py? Then the bridge is this origin.
-  if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|\d+\.\d+\.\d+\.\d+)(:\d+)?$/.test(location.origin) && settings.bridge === DEFAULT_BRIDGE && !localStorage.getItem(SETTINGS_KEY)) {
-    settings.bridge = location.origin; saveSettings();
+  if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|\d+\.\d+\.\d+\.\d+)(:\d+)?$/.test(location.origin)) {
+    if (new URLSearchParams(location.hash.slice(1)).has('token')) {      // opened from the bridge's printed link
+      settings.bridge = `${location.origin}/${location.hash}`; saveSettings();
+      history.replaceState(null, '', location.pathname + location.search);
+    } else if (settings.bridge === DEFAULT_BRIDGE && !localStorage.getItem(SETTINGS_KEY)) {
+      settings.bridge = location.origin; saveSettings();
+    }
   }
   try { notes = await db.all(); } catch (e) { toast('Storage unavailable: ' + e.message, true); notes = []; }
   await restoreVault();

@@ -59,7 +59,7 @@ struct ContentView: View {
     private var statusText: String {
         switch settings.delivery {
         case .folder: return vault.isConnected ? "Vault: \(vault.name)" : "No vault folder — open Settings"
-        case .bridge: return "Bridge: \(settings.bridgeURL)"
+        case .bridge: return "Bridge: \(settings.bridgeURL.components(separatedBy: "#")[0])"
         }
     }
 
